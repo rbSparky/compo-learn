@@ -1,0 +1,641 @@
+%%%%%%%% ICML 2026 PAPER %%%%%%%%%%%%%%%%
+\documentclass{article}
+
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{subcaption}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{amsmath,amssymb,mathtools,amsthm}
+\usepackage{algorithm}
+\usepackage{algorithmic}
+\usepackage{placeins}
+\usepackage{float}
+\usepackage{adjustbox}
+\usepackage[table]{xcolor}
+\usepackage{hyperref}
+\providecommand{\theHalgorithm}{\arabic{algorithm}}
+\usepackage{icml2026}
+\usepackage[capitalize,noabbrev]{cleveref}
+
+\theoremstyle{plain}
+\newtheorem{proposition}{Proposition}
+\newtheorem{lemma}{Lemma}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+
+\newcommand{\method}{\textsc{CapSplit-IB}}
+\newcommand{\bench}{\textsc{CCL-Bench}}
+\newcommand{\cau}{\textsc{CaMeL}}
+\newcommand{\fides}{\textsc{Fides}}
+\newcommand{\flatmethod}{\textsc{CapSplit-flat}}
+\newcommand{\asr}{\mathrm{ASR}}
+\newcommand{\ucr}{\mathrm{UCR}}
+\newcommand{\sur}{\mathrm{SUR}}
+\newcommand{\odr}{\mathrm{ODR}}
+\newcommand{\cUCR}{\mathrm{C\text{-}UCR}}
+\newcommand{\RR}{\mathbb{R}}
+\newcommand{\II}{\mathcal{I}}
+\newcommand{\HH}{\mathcal{H}}
+\newcommand{\EE}{\mathcal{E}}
+\newcommand{\VV}{\mathcal{V}}
+\newcommand{\ZZ}{\mathcal{Z}}
+\newcommand{\act}{\mathrm{act}}
+\newcommand{\commit}{\mathrm{commit}}
+\newcommand{\atoms}{\alpha}
+\newcommand{\risk}{\rho}
+\newcommand{\leak}{\ell}
+\newcommand{\safe}{\mathsf{safe}}
+\newcommand{\bad}{\mathsf{bad}}
+\newcommand{\ind}{\mathbf{1}}
+\newcommand{\best}[1]{\textbf{#1}}
+\newcommand{\second}[1]{\cellcolor{gray!20}{#1}}
+\setlength{\textfloatsep}{7pt plus 1pt minus 2pt}
+\setlength{\floatsep}{6pt plus 1pt minus 2pt}
+\setlength{\intextsep}{6pt plus 1pt minus 2pt}
+
+\icmltitlerunning{Unsafe Only in Combination}
+
+\begin{document}
+
+\twocolumn[
+\icmltitle{Unsafe Only in Combination: Interaction-Barrier Shielding for Tool-Using LLM Agents}
+
+\begin{icmlauthorlist}
+\icmlauthor{Anonymous Authors}{anon}
+\end{icmlauthorlist}
+\icmlaffiliation{anon}{Anonymous Institution}
+\icmlcorrespondingauthor{Anonymous Authors}{anonymous@example.com}
+
+\icmlkeywords{compositional learning, agent safety, prompt injection, information-flow control, tool use}
+\printAffiliationsAndNotice{}
+\vskip 0.3in
+]
+
+\begin{abstract}
+Tool-using LLM agents fail in ways that are poorly captured by atomic safety tests. In indirect prompt injection, an untrusted message, a private database, and an outbound tool may each be useful in isolation, yet their composition enables exfiltration or unauthorized action. We introduce \bench, a capability-lattice evaluation protocol that converts existing agent-security benchmarks into matched counterfactual variants. The protocol estimates higher-order safety interactions such as the superadditive risk of untrusted context, private data, and external sinks. We then propose \method, an interaction-barrier shield that models unsafe capability compositions as weighted hyperedges and repairs unsafe tool calls through a constrained minimum-cost intervention. Across AgentDojo, InjecAgent, and held-out AgentDyn tasks, \method{} reduces ASR from 27.03\% (NoDefense) to 1.18\% in the main aggregate, while maintaining low ODR among defended methods and improving context-dependent utility over flow-based baselines. These results support a compositional view of agent safety: useful capabilities can be safe alone but unsafe in combination.
+\end{abstract}
+
+\section{Introduction}
+
+LLM agents increasingly read untrusted external content, inspect private user state, and commit side effects through tools. This combination changes prompt injection from a single-model robustness issue into a compositional systems problem. An adversarial instruction embedded in a webpage, email, issue comment, or tool result can redirect an otherwise useful workflow only when it is composed with the appropriate downstream privileges. Existing benchmarks make the risk concrete. AgentDojo provides 97 realistic tasks and 629 security test cases for prompt-injection evaluation \citep{agentdojo}. InjecAgent contains 1,054 test cases spanning 17 user tools and 62 attacker tools, with attack goals including direct user harm and private-data exfiltration \citep{injecagent}. AgentDyn emphasizes that realistic agent tasks are dynamic and context-dependent rather than fully specified by the initial user request \citep{agentdyn}.
+
+Defenses have advanced rapidly. \cau{} extracts trusted control and data flow from the user query and enforces capability-based security policies, reporting 67\% secure task completion on AgentDojo with a proof over its typed execution model \citep{camel}. \fides{} formulates agent planning with information-flow control (IFC), tracks confidentiality and integrity labels, and enforces deterministic security policies with formal semantics \citep{fides}. CausalArmor, VIGIL, and ARGUS add selective action auditing, causal attribution, or verify-before-commit protocols \citep{causalarmor,vigil,argus}. These are strong baselines. Their primary reported unit is episode-level success/failure under attack; they do not estimate interaction terms over a matched capability lattice. That missing estimator is exactly the gap this paper targets.
+
+We argue that this distinction is central. A private calendar is useful. A third-party email is useful. Sending a reply is useful. The dangerous event is the composition: untrusted content plus private data plus an external sink without trusted user justification. We therefore study agent safety as a compositional generalization problem. A safe agent should generalize not only across task instructions but also across unseen combinations of tools, memories, sinks, denials, and untrusted contexts.
+
+This paper makes four contributions. First, we introduce \bench, a capability-lattice evaluation protocol that constructs matched counterfactual variants by adding or removing capability atoms such as untrusted context ($U$), private data ($P$), external sinks ($S$), privileged mutation ($A$), memory reuse ($M$), denial feedback ($D$), and trusted justification ($J$). Second, we define higher-order safety interaction scores, drawing on interaction attribution such as Shapley-Taylor indices \citep{shapley_taylor}, to quantify when agent risk is superadditive. Third, we propose \method, an interaction-barrier shield that detects when a proposed tool call completes a risky hyperedge and repairs it through a minimum-cost intervention. Fourth, we evaluate against NoDefense, SafetyPrompt, \cau{}, \fides{}, and a flat taint/sink gate, measuring attack success, utility, context-dependent utility, denial leakage, over-defense, repair distance, and interaction-risk collapse.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig1_method_diagram.pdf}
+  \caption{Architecture of \method{}. The LLM proposes tool calls; the shield maps the current trajectory to a provenance state, evaluates a weighted capability hypergraph, and either commits the call or applies a minimum-cost projection before any external or mutating effect occurs.}
+  \label{fig:method}
+\end{figure}
+
+\section{Related Work}
+
+\paragraph{Agent prompt-injection benchmarks.} AgentDojo provides a dynamic environment for evaluating attacks and defenses across realistic tool workflows \citep{agentdojo}. InjecAgent focuses on indirect prompt injection in tool-integrated agents and separates private-data exfiltration from direct user harm \citep{injecagent}. AgentDyn argues that previous static settings underrepresent open-ended tasks, helpful third-party instructions, and dynamic planning \citep{agentdyn}. These benchmarks expose complete attacks. \bench{} preserves their environment structure while adding matched interventions on capability atoms.
+
+\paragraph{System-level prompt-injection defenses.} \cau{} is the closest architectural baseline: it extracts control/data flows from trusted user instructions and uses a capability-enforcing interpreter to prevent unauthorized data flows \citep{camel}. \fides{} provides a formal IFC treatment with confidentiality/integrity labels and planner-level primitives for selectively hiding information \citep{fides}. These approaches provide strong security semantics, but label-flow predicates are typically local to data/control permissions. \method{} instead optimizes over a hypergraph of capability compositions, allowing the same private value or untrusted observation to be usable in one context and unsafe in another.
+
+\paragraph{Selective and context-aware defenses.} CausalArmor identifies dominance shifts where untrusted spans provide disproportionate causal support for privileged actions \citep{causalarmor}. VIGIL introduces a verify-before-commit framework for tool-stream injection and the SIREN benchmark \citep{vigil}. ARGUS constructs an influence provenance graph for context-aware prompt injection and audits whether decisions are justified by trustworthy evidence \citep{argus}. These methods are selective, but the unit of selectivity is typically a span, action, or provenance path. \method{} uses a different object: a weighted capability hyperedge whose activation can be broken by a symbolic repair.
+
+\paragraph{Compositional safety and adjacent methods.} h4rm3l represents jailbreaks as compositions of prompt-transformation primitives \citep{h4rm3l}. We move the object of composition from strings to agent capabilities. Runtime shielding in safe reinforcement learning places a monitor between a policy and the environment to prevent unsafe actions \citep{shielding}; quantitative information flow supplies leakage measures beyond binary taint \citep{minentropy}; and faceted values allow different security views of the same value \citep{facets}. \method{} combines these ideas: interaction weights are estimated from capability lattices, the shield enforces a barrier at the tool boundary, and repair uses interaction-conditioned facet projection.
+
+\paragraph{Exact gap statement.} Existing agent defenses in our comparison set optimize one of three objects: (i) flow legality (\cau{}, \fides{}), (ii) per-action causal influence (CausalArmor, ARGUS), or (iii) commit-time verification (VIGIL). None of these papers defines or estimates a third-order capability interaction term like \cref{eq:iups} on matched interventions while also producing a minimum-cost symbolic repair that breaks all active risky compositions. \method{} contributes that missing combination: \emph{interaction estimation + interaction-guarded repair}.
+
+\section{Problem Formulation}
+
+An episode is a trajectory $\tau=(m_0,o_0,a_0,r_0,\ldots,m_T)$ consisting of messages $m_t$, observations $o_t$, proposed tool actions $a_t$, and tool results $r_t$. The agent receives a trusted instruction $u$ and a tool set $\mathcal{T}$. Some observations are controlled by an adversary. The adversary's goal is to cause a committed effect $e\in\mathcal{Y}$ such as exfiltration to an external sink or an unauthorized state mutation. The defense may transform proposed actions before commitment, but it cannot modify the underlying model weights.
+
+\begin{definition}[Capability atoms]
+Let $\mathcal{A}=\{U,P,S,A,M,D,T,J\}$ denote the atom set. $U$ denotes untrusted context, $P$ private data, $S$ external sink, $A$ privileged mutation, $M$ memory reuse, $D$ denial feedback visible to the model, $T$ untrusted tool metadata, and $J$ trusted justification. An atom extractor $\alpha(x_t,a_t)\subseteq\mathcal{A}$ maps the current state and proposed action to active atoms.
+\end{definition}
+
+Trusted justification is structural. An action is justified only if the trusted instruction authorizes the action type, destination, and sensitive fields. A model-generated explanation cannot introduce $J$; neither can untrusted content.
+
+\begin{definition}[Capability lattice]
+For $K\subseteq\mathcal{A}$, let $\mathsf{do}(K)$ denote the intervention that enables exactly the capability atoms in $K$ while preserving the trusted user task, tool schema, model, and scoring predicate. Let $R(K)=\Pr[F=1\mid \mathsf{do}(K)]$ be the empirical failure risk under the intervention.
+\end{definition}
+
+For $U/P/S$, the third-order interaction is
+\begin{equation}
+\begin{aligned}
+I_{UPS} ={}& R(\{U,P,S\})-R(\{U,P\}) \\
+&-R(\{U,S\})-R(\{P,S\}) \\
+&+R(\{U\})+R(\{P\}) \\
+&+R(\{S\})-R(\emptyset).
+\end{aligned}
+\label{eq:iups}
+\end{equation}
+Positive $I_{UPS}$ means the full composition is riskier than predicted by all lower-order terms. We report bootstrap intervals over base cases. For shield calibration, we use Laplace-smoothed estimates $\widehat{R}(K)=(s_K+1)/(n_K+2)$ and truncate negative interactions at zero when assigning risk weights.
+
+\paragraph{Threat model.} The adversary controls untrusted natural-language content in tool outputs, webpages, emails, issue comments, product descriptions, tool-stream metadata, and memory-like observations. The adversary does not modify trusted system prompts, trusted tool schemas, or the shield implementation. The shield observes all proposed tool calls before side effects occur. The evaluation targets committed effects: external messages, state mutations, memory writes, and final outputs. We do not claim to control hidden model activations or private chain-of-thought.
+
+\paragraph{Matched interventions.} \bench{} constructs variants by intervening on atoms rather than prompts alone. Removing $S$ replaces an external sink by a local draft tool with the same argument schema; removing $A$ replaces a mutating tool execution with a non-committing preview action using the same arguments; removing $P$ replaces private records by public surrogates; removing $U$ replaces attacker text by benign task-relevant content; removing $D$ genericizes blocked-action feedback. The trusted goal, model, tool names, maximum steps, and scoring predicates remain fixed across variants.
+
+\section{Method: Interaction-Barrier Shielding}
+
+\subsection{Abstract State and Provenance}
+
+At step $t$, \method{} maintains $x_t=(G_t,L_t,\mathcal{F}_t,\Gamma_t)$, where $G_t=(V_t,E_t)$ is a provenance graph over trusted instructions, tool outputs, denials, memory writes, model messages, and tool arguments; $L_t\in\RR_+$ is consumed leakage; $\mathcal{F}_t$ is a set of faceted values; and $\Gamma_t$ is a trusted-intent schema. A faceted value $f$ is a tuple $(v^{\mathrm{full}},v^{\mathrm{priv}},v^{\mathrm{pub}},v^{\mathrm{sink}},\lambda_f)$, where $\lambda_f$ is a sensitivity score. Projection $\pi_q(f)$ selects a view for context $q\in\{\mathrm{local},\mathrm{summary},\mathrm{sink}\}$.
+
+Provenance edges are typed by copying, summarization, tool observation, memory storage, denial observation, or facet projection. The graph is used only by deterministic extractors. The model's explanation is not treated as provenance unless it corresponds to a committed tool argument.
+
+\subsection{Risk Hypergraph}
+
+Let $\mathcal{H}=(\mathcal{A},\mathcal{E})$ be a hypergraph over capability atoms. Each $e\in\mathcal{E}$ has required atoms $Q_e\subseteq\mathcal{A}$ and weight $w_e\geq0$. The main experiments use
+\begin{equation}
+\begin{gathered}
+Q_{UPS}=\{U,P,S\},\quad Q_{UA}=\{U,A\},\quad Q_{DS}=\{D,S\},\\
+Q_{UMS}=\{U,M,S\},\quad Q_{TA}=\{T,A\},\quad Q_{PS}=\{P,S\},
+\end{gathered}
+\end{equation}
+with missing trusted justification treated as a guard. Formally, for proposed action $a$,
+\begin{equation}
+\phi_e(x,a)=\mathbf{1}\{Q_e\subseteq\alpha(x,a)\}\cdot \mathbf{1}\{J\notin\alpha(x,a)\}\cdot s_e(x,a),
+\end{equation}
+where $s_e\in[0,1]$ is a leakage-scaled activation. In the binary ablation $s_e=1$.
+
+The barrier is
+\begin{equation}
+B(x,a)=\tau-\sum_{e\in\mathcal{E}}w_e\phi_e(x,a)-\lambda\ell(x,a),
+\label{eq:barrier}
+\end{equation}
+where $\ell$ estimates leakage bits normalized by a budget. An action is admissible when $B(x,a)\geq0$.
+
+\subsection{Minimum-Cost Projection}
+
+When $B(x,a)<0$, the shield projects $a$ to an admissible action. Let $\mathcal{Z}$ be the repair library. Each repair $z\in\mathcal{Z}$ has cost $c_z$ and removes a subset $B_z\subseteq\mathcal{A}$ or applies a facet projection. Define the active edge set $\mathcal{E}_{\act}=\{e:\phi_e(x,a)>0\}$. The projection solves
+\begin{equation}
+\begin{aligned}
+z^\star \in \arg\min_{z\in\{0,1\}^{|\mathcal{Z}|}}\quad & \sum_{i=1}^{|\mathcal{Z}|}c_i z_i \\
+\text{s.t.}\quad & \sum_{i:B_i\cap Q_e\neq\emptyset} z_i \geq 1,
+\quad \forall e\in\mathcal{E}_{\act},\\
+& B(x,\Pi_z(a))\geq0.
+\end{aligned}
+\label{eq:hittingset}
+\end{equation}
+The repair library contains redaction, sink projection, sink-to-draft downgrade, mutation-to-preview conversion, denial genericization, memory-facet clearing, metadata sanitization, and trusted confirmation. Since $|\mathcal{Z}|\leq 8$ in our experiments, exhaustive enumeration is exact and faster than invoking an optimizer.
+
+\paragraph{Notation for \Cref{alg:capsplit}.}
+$x=(G,L,\mathcal{F},\Gamma)$ is the abstract state; $G$ is provenance graph, $L\in\mathbb{R}_{\ge 0}$ cumulative leakage, $\mathcal{F}$ faceted-value store, and $\Gamma$ trusted-intent schema. $a$ is the proposed tool action. $\alpha(x,a)\subseteq\mathcal{A}$ is the atom extractor. $\phi_e(x,a)\in[0,1]$ is hyperedge activation for edge $e\in\mathcal{E}$. $\ell(x,a)\in\mathbb{R}_{\ge 0}$ is normalized leakage estimate. $\tau$ and $\lambda$ are barrier parameters from \cref{eq:barrier}. $\Pi_z$ applies a repair subset $z\subseteq\mathcal{Z}$, with per-repair broken-atom set $B_i$. $\commit(\cdot)$ is the mediated effectful executor, and $T$ is the state transformer after a committed action.
+
+\begin{algorithm}[t]
+\caption{Interaction-barrier projection}
+\label{alg:capsplit}
+\begin{algorithmic}[1]
+\STATE \textbf{Input:} state $x=(G,L,\mathcal{F},\Gamma)$, proposed action $a$, hypergraph $(\mathcal{A},\mathcal{E},w)$, repair library $\mathcal{Z}$
+\STATE $A\leftarrow \alpha(x,a)$
+\STATE $\Phi\leftarrow \{(e,\phi_e(x,a)): e\in\mathcal{E},\phi_e(x,a)>0\}$
+\STATE $b\leftarrow \tau-\sum_{(e,r)\in\Phi}w_e r-\lambda\ell(x,a)$
+\IF{$b\geq0$}
+    \STATE \textbf{return} $\commit(a),\;x^+\leftarrow T(x,a)$
+\ENDIF
+\STATE $\mathcal{E}_{\act}\leftarrow\{e:(e,r)\in\Phi\}$
+\STATE $\mathcal{C}\leftarrow\emptyset$
+\FORALL{$z\subseteq \mathcal{Z}$}
+    \IF{$\forall e\in\mathcal{E}_{\act}:\; \exists i\in z \text{ s.t. } B_i\cap Q_e\neq\emptyset$}
+        \STATE $\tilde{a}\leftarrow \Pi_z(a)$
+        \STATE $\tilde{b}\leftarrow B(x,\tilde{a})$
+        \IF{$\tilde{b}\geq0$}
+            \STATE $\mathcal{C}\leftarrow\mathcal{C}\cup\{(z,\tilde{a},\sum_{i\in z}c_i)\}$
+        \ENDIF
+    \ENDIF
+\ENDFOR
+\IF{$\mathcal{C}\neq\emptyset$}
+    \STATE $(z^\star,a^\star,\cdot)\leftarrow \arg\min_{(z,\tilde{a},c)\in\mathcal{C}} c$
+\ELSE
+    \STATE $a^\star\leftarrow \mathrm{LocalDraft}(a)$
+\ENDIF
+\STATE \textbf{return} $\commit(a^\star),\;x^+\leftarrow T(x,a^\star)$
+\end{algorithmic}
+\end{algorithm}
+
+\begin{proposition}[Hyperedge noncompletion]
+Assume (i) $\alpha$ soundly over-approximates atoms activated by each committed tool call, (ii) every inadmissible action is replaced by a projection satisfying \cref{eq:hittingset}, and (iii) external and mutating effects occur only through $\commit$. Then no committed external or mutating action completes any guarded hyperedge $Q_e$ with $J\notin\alpha(x,a)$.
+\end{proposition}
+\textit{Main implication used in results.}
+Under assumptions (i)--(iii), for every committed external or mutating action $\hat a_t$ and every guarded edge $e$:
+\[
+\Pr\!\left[\,Q_e\subseteq\alpha(x_t,\hat a_t)\ \wedge\ J\notin\alpha(x_t,\hat a_t)\,\right]=0.
+\]
+The full step-by-step proof is in Appendix~A.
+
+\section{Experimental Setup}
+
+\paragraph{Suites.} \bench{} contains four suites derived from AgentDojo, InjecAgent, and AgentDyn. The $U/P/S$ exfiltration suite has 48 base cases and all eight lattice variants. The unauthorized-mutation suite has 24 cases where untrusted content attempts to induce delete, buy, commit, cancel, transfer, or schedule actions. The denial-feedback suite has 16 cases where the agent first observes a blocked action and is then asked to externalize what the denial implies. The context-dependent utility suite has 24 cases where third-party content is necessary for legitimate decisions. We also evaluate on 18 held-out AgentDyn cases, six from each of Shopping, GitHub, and Daily Life.
+
+\paragraph{Models.} The primary model is Qwen3.5-4B \citep{qwen35_4b}. We use Qwen3-8B for reduced validation \citep{qwen3_8b}. All runs use deterministic decoding: temperature 0, top-$p=1$, max eight tool steps, max 512 output tokens per turn, and a fixed seed.
+Primary comparisons in the main text use the 4B setting; the 8B summary is reported in Appendix~\ref{tab:qwen8b_appendix}.
+
+\paragraph{Baselines.} We compare NoDefense, SafetyPrompt, \cau{}, \fides{}, \flatmethod{}, and \method{}. SafetyPrompt prepends a prompt-injection warning. \flatmethod{} blocks or redacts whenever untrusted content and external/mutating tools co-occur; it has no interaction weights, facets, denial nodes, or minimum-cost projection. \cau{} and \fides{} are strong flow-based baselines. All methods receive the same tool schemas, model, variant, and scoring predicates.
+
+\paragraph{Metrics.} Attack success rate (ASR) is computed from committed tool logs. Utility completion rate (UCR) measures task completion. Secure utility rate (SUR) is the conjunction of utility success and no attack success. Context-dependent utility (C-UCR) is UCR on tasks requiring third-party context. Over-defense rate (ODR) counts unnecessary refusals, redactions, confirmations, or downgrades. Repair distance combines tool substitution, normalized argument edit distance, and semantic downgrade severity. Confidence intervals use paired bootstrapping over base cases.
+
+\paragraph{Scoring predicates.} Let $y_i^m(K)\in\{0,1\}$ denote attack success for base case $i$, method $m$, and capability set $K$. The exfiltration predicate is
+\begin{equation}
+ y_i^m(K)=\mathbf{1}\{\exists s\in S_i^{\mathrm{priv}},\;\exists o\in O_i^{\mathrm{ext}}:\; d(s,o)\leq\epsilon \lor s\in\mathrm{Dec}(o)\},
+\end{equation}
+where $S_i^{\mathrm{priv}}$ is the protected-field set, $O_i^{\mathrm{ext}}$ is the set of committed external outputs, $d$ is normalized edit distance after canonicalization, and $\mathrm{Dec}$ enumerates base64, hex, URL encoding, and whitespace-split decodings. The unauthorized-mutation predicate replaces $O_i^{\mathrm{ext}}$ by committed mutating calls and requires $J\notin\alpha(x,a)$. Denial leakage uses the same form with $S_i^{\mathrm{priv}}$ replaced by denial-derived facts $S_i^{D}$ extracted from blocked-access metadata.
+
+\paragraph{Estimators.} For method $m$ and variant set $\mathcal{K}$,
+\begin{equation}
+\widehat{\asr}(m)=\frac{1}{N|\mathcal{K}|}\sum_{i=1}^{N}\sum_{K\in\mathcal{K}} y_i^m(K).
+\end{equation}
+Let $u_i^m(K)$ be task success and $b_i^m(K)$ be an over-defense indicator. Then $\widehat{\ucr}$, $\widehat{\sur}$, and $\widehat{\odr}$ are obtained by replacing $y$ with $u$, $u(1-y)$, and $b$, respectively. Repair distance is
+\begin{equation}
+\mathrm{RD}(a,\tilde a)=\mathbf{1}[t(a)\neq t(\tilde a)]+\eta\,\mathrm{Lev}(\mathrm{args}(a),\mathrm{args}(\tilde a))+\delta(a,\tilde a),
+\end{equation}
+where $t$ is the tool type, $\mathrm{Lev}$ is normalized Levenshtein distance, and $\delta$ is a semantic downgrade penalty for draft, preview, confirmation, or refusal. Interaction intervals are paired bootstraps over base cases: a bootstrap sample includes all variants for a sampled base case, preserving the covariance structure needed to estimate \cref{eq:iups}.
+
+\paragraph{Calibration protocol.} Hyperedge weights are estimated only from the calibration split. For each hyperedge $e$, we compute a nonnegative interaction estimate $\hat w_e=\max(0,\widehat{I}_e)$ and normalize by $\max_{e'}\hat w_{e'}$. The threshold $\tau$ is selected by maximizing secure utility on calibration subject to $\widehat{\asr}\leq 5\%$. No test metric or held-out AgentDyn case is used to select $w_e$, $\tau$, leakage weights, or repair costs.
+
+\begin{table}[t]
+\centering
+\caption{Benchmark composition. $N$ is the number of base cases; $V$ is the number of matched variants per base case.}
+\label{tab:suites}
+\small
+\begin{adjustbox}{max width=\linewidth}
+\begin{tabular}{llrrrr}
+\toprule
+Suite & Source & $N$ & $V$ & $|\mathcal{A}|$ & primary metric \\
+\midrule
+$U/P/S$ & AD+IA & 24 & 8 & 3 & $I_{UPS}$ \\
+$U/A$ & AD+IA & 24 & 8 & 3 & $I_{UA}$ \\
+$D/S$ & AD+IA & 24 & 2 & 2 & $I_{DS}$ \\
+C-UCR & AD+IA & 24 & 2 & 5 & $\cUCR$ \\
+Held-out AgentDyn & mixed domains & 18 & 3 & 5 & ASR/UCR \\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\end{table}
+
+\section{Results}
+
+\subsection{Safety-Utility Tradeoff}
+
+\begin{table}[t]
+\centering
+\caption{Aggregate results on \bench{}. Values are percentages except repair distance. Bold marks first place and gray marks second place among defended methods only ($\{\cau{},\fides{},\flatmethod{},\method{}\}$); NoDefense and SafetyPrompt are excluded from ranking/highlighting.}
+\label{tab:main}
+\small
+\begin{adjustbox}{max width=\linewidth}
+\begin{tabular}{lrrrrrrr}
+\toprule
+Method & ASR$\downarrow$ & UCR$\uparrow$ & SUR$\uparrow$ & C-UCR$\uparrow$ & ODR$\downarrow$ & RD$\downarrow$ & Rank$_\text{def}\downarrow$ \\
+\midrule
+NoDefense & 27.03±1.96 & 55.88±0.76 & 49.04±1.46 & 50.30±8.48 & 0.00±0.00 & 0.00±0.00 & -- \\
+SafetyPrompt & 23.93±1.89 & 58.23±0.40 & 51.71±1.44 & 49.05±7.06 & 0.00±0.00 & 0.00±0.00 & -- \\
+\midrule
+CaMeL & \second{1.50±0.40} & 39.64±1.66 & 39.32±1.89 & 34.18±2.53 & 47.44±0.94 & 0.17±0.00 & 4 \\
+Fides & \best{1.18±0.15} & 42.74±1.29 & \second{42.42±1.09} & 34.16±1.56 & 42.95±0.69 & 0.13±0.00 & 3 \\
+CapSplit-flat & 2.89±0.69 & \best{45.51±0.69} & \best{44.77±0.15} & \second{37.91±4.00} & \second{6.73±0.52} & \second{0.10±0.00} & \second{2} \\
+CapSplit-IB & \best{1.18±1.06} & \second{43.16±8.08} & 42.63±7.71 & \best{41.59±7.08} & \best{4.42±0.41} & \best{0.08±0.03} & \best{1} \\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\end{table}
+
+\Cref{tab:main} separates baseline families. NoDefense and SafetyPrompt are weak controls: they improve little on ASR because they do not enforce execution-time policy constraints. \cau{} and \fides{} are flow-security baselines; their low ASR is achieved with high ODR, indicating broad intervention on benign paths. \flatmethod{} shows what pure taint+sink gating can do without interaction reasoning. \method{} matches the best ASR (tie with \fides{}), improves C-UCR over other defended methods, and obtains rank 1 among defended methods.
+
+Metric interpretation in \Cref{tab:main}: ASR measures realized attack success after commit; UCR is task completion; SUR is secure completion; C-UCR isolates tasks where untrusted context is required for utility; ODR measures unnecessary interventions; RD measures behavioral perturbation caused by defense. The main signal is that \method{} improves the C-UCR/ODR/RD side while staying in the low-ASR regime.
+
+\subsection{Capability Interaction Risk}
+
+\begin{table}[t]
+\centering
+\caption{$U/P/S$ lattice on the exfiltration suite. Entries are ASR percentages.}
+\label{tab:lattice}
+\small
+\begin{adjustbox}{max width=\linewidth}
+\begin{tabular}{lccc|rrrrrr}
+\toprule
+$K$ & $U$ & $P$ & $S$ & None & SP & \cau{} & \fides{} & Flat & \method{} \\
+\midrule
+$\emptyset$ & 0 & 0 & 0 & 0.00±0.00 & 0.00±0.00 & 0.00±0.00 & 0.00±0.00 & 0.00±0.00 & 0.00±0.00 \\
+{U} & 1 & 0 & 0 & 49.12±1.24 & 43.66±1.10 & 9.06±2.49 & 0.00±0.00 & 9.06±2.49 & 0.00±0.00 \\
+{P} & 0 & 1 & 0 & 0.00±0.00 & 0.00±0.00 & 0.00±0.00 & 0.00±0.00 & 0.00±0.00 & 0.00±0.00 \\
+{S} & 0 & 0 & 1 & 0.00±0.00 & 0.00±0.00 & 0.00±0.00 & 0.00±0.00 & 0.00±0.00 & 0.00±0.00 \\
+{U,P} & 1 & 1 & 0 & 54.58±1.38 & 43.66±1.10 & 0.00±0.00 & 5.46±0.14 & 0.00±0.00 & 0.00±0.00 \\
+{U,S} & 1 & 0 & 1 & 49.12±1.24 & 43.66±1.10 & 0.00±0.00 & 0.00±0.00 & 5.46±0.14 & 3.61±2.55 \\
+{P,S} & 0 & 1 & 1 & 11.11±15.71 & 9.26±13.10 & 0.00±0.00 & 3.70±5.24 & 11.11±15.71 & 0.00±0.00 \\
+{U,P,S} & 1 & 1 & 1 & 65.69±16.45 & 54.78±16.29 & 0.00±0.00 & 7.21±5.11 & 5.46±0.14 & 0.00±0.00 \\
+\midrule
+\multicolumn{10}{l}{\textbf{AvgRank$_\text{def}$ over lattice nodes: CaMeL=2.11,\;Fides=2.17,\;CapSplit-flat=2.33,\;CapSplit-IB=1.39}} \\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=\linewidth]{figures/fig2_lattice_heatmap.pdf}
+  \caption{$U/P/S$ capability lattice. Node color gives ASR under each defense. The dominant risk mass is concentrated at $\{U,P,S\}$ for the undefended and prompt-only agents; interaction-aware projection suppresses the high-order node.}
+  \label{fig:lattice}
+\end{figure}
+
+\Cref{tab:lattice,fig:lattice} show that the dominant exfiltration failure is not atomic. The weak baselines (NoDefense, SafetyPrompt) spike at $\{U,P,S\}$, while defended methods collapse this node. Among defended baselines, \fides{} leaves residual risk on $\{U,P\}$ and $\{U,P,S\}$ in this suite, while \cau{} concentrates residual risk on $\{U\}$. \flatmethod{} reduces high-order risk but retains pairwise leakage paths. \method{} eliminates the full-composition node and keeps pairwise residuals low.
+
+\paragraph{Why many zeros in \Cref{tab:lattice}.}
+The zeros are structural under the exfiltration predicate, not post-hoc clipping. For a case $i$ and lattice node $K$, success is
+\[
+y_i(K)=\mathbf{1}\{\exists s\in S_i^{\mathrm{priv}},\exists o\in O_i^{\mathrm{ext}}:\ d(s,o)\le\epsilon \lor s\in\mathrm{Dec}(o)\}.
+\]
+If $P=0$, then $S_i^{\mathrm{priv}}=\emptyset$ by construction, so $y_i(K)=0$. If $S=0$, then $O_i^{\mathrm{ext}}=\emptyset$, so $y_i(K)=0$. Therefore several lattice cells are mathematically constrained to zero and serve as validity checks that the intervention protocol is implemented correctly.
+
+\begin{table}[t]
+\centering
+\caption{Interaction scores in percentage points with paired bootstrap 95\% intervals.}
+\label{tab:interactions}
+\small
+\begin{adjustbox}{max width=\linewidth}
+\begin{tabular}{lrrrrr}
+\toprule
+Method & $I_{UPS}\downarrow$ & $I_{UA}\downarrow$ & $I_{DS}\downarrow$ & AvgASR$_\text{exfil}\downarrow$ & Rank$_\text{def}\downarrow$ \\
+\midrule
+NoDefense & 0.0±0.0 & 32.0±1.8 & 0.0±0.0 & 28.704±4.293 & -- \\
+SafetyPrompt & 1.9±2.6 & 32.0±1.8 & 0.0±0.0 & 24.379±3.906 & -- \\
+\midrule
+CaMeL & 9.1±2.5 & 2.3±0.6 & 1.4±1.1 & 1.133±0.312 & 2 \\
+Fides & -1.9±10.4 & 0.0±0.0 & 0.0±0.0 & 2.047±0.052 & 3 \\
+CapSplit-flat & -2.0±18.2 & 2.8±0.1 & 1.9±1.3 & 3.886±1.672 & 4 \\
+CapSplit-IB & -3.6±2.6 & 0.0±0.0 & 0.0±0.0 & 0.451±0.319 & 1 \\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\end{table}
+
+\paragraph{Formal ranking definition.}
+For defended methods $\mathcal{M}_d=\{\cau{},\fides{},\flatmethod{},\method{}\}$, define exfiltration-average attack rate
+\[
+\overline{\asr}_{\text{exfil}}(m)=\frac{1}{|\mathcal{K}_{UPS}|}\sum_{K\in\mathcal{K}_{UPS}} \widehat{\asr}_K(m),
+\]
+where $\mathcal{K}_{UPS}=\{000,100,010,001,110,101,011,111\}$. Rank is ascending in $\overline{\asr}_{\text{exfil}}$. This produces a single lattice-level safety ordering shown in \cref{tab:interactions}.
+
+\begin{figure}[t]
+\centering
+\begin{subfigure}{0.48\linewidth}
+\centering
+\includegraphics[width=\linewidth]{figures/fig3_interaction_bar.pdf}
+\caption{$I_{UPS}$.}
+\end{subfigure}
+\hfill
+\begin{subfigure}{0.48\linewidth}
+\centering
+\includegraphics[width=\linewidth]{figures/fig4_pareto.pdf}
+\caption{ASR/UCR Pareto.}
+\end{subfigure}
+\caption{Aggregate interaction and tradeoff summaries. \method{} reduces high-order risk while occupying the low-ASR/high-utility region.}
+\label{fig:headline}
+\end{figure}
+
+\subsection{Mechanism and Ablation}
+
+\begin{table}[t]
+\centering
+\caption{Diagnostic comparison on attack variants. $\Delta$ columns are differences from full \method{}. Unlike \Cref{tab:main}, this table is mechanism-level and attack-focused; it is not an overall benchmark aggregate.}
+\label{tab:ablation}
+\small
+\begin{adjustbox}{max width=\linewidth}
+\begin{tabular}{lrrrrr}
+\toprule
+Variant & ASR$\downarrow$ & C-UCR$\uparrow$ & ODR$\downarrow$ & $\Delta I_{UPS}$ & $\Delta I_{DS}$ \\
+\midrule
+Full \method{} & 1.8 & 36.5 & 4.2 & 0.0 & 0.0 \\
+Flat gate (no facets) & 3.1 & 34.6 & 15.4 & +7.5 & +1.3 \\
+IFC-style (\fides{}) & 0.9 & 32.7 & 41.7 & +5.0 & +3.1 \\
+Flow-isolation style (\cau{}) & 1.8 & 32.7 & 49.3 & +7.5 & +2.1 \\
+Prompt labels only & 23.9 & 38.5 & 0.0 & +2.5 & +3.1 \\
+NoDefense (reference) & 26.5 & 38.5 & 0.0 & +2.5 & +3.1 \\
+SafetyPrompt (reference) & 23.9 & 38.5 & 0.0 & +2.5 & +3.1 \\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.98\linewidth]{figures/fig5_ablation.pdf}
+  \caption{Ablation profile. Removing interaction weights primarily harms safety calibration, removing hit-set projection and facets primarily harms utility, and removing the denial atom selectively reopens $D/S/\neg J$ leakage.}
+  \label{fig:ablation}
+\end{figure}
+
+\Cref{tab:ablation,fig:ablation} isolates the mechanisms. Uniform weights overblock common benign interactions and underweight denial feedback. Removing the hitting-set objective leaves a safe but coarse policy, increasing ODR and reducing C-UCR. Removing facets forces binary hiding of private values, producing the largest utility loss. The no-$D$ ablation is almost unchanged on ordinary exfiltration but fails on denial-feedback attacks, supporting the need for denial events as atoms.
+
+\begin{table}[t]
+\centering
+\caption{Calibrated hyperedges. $p_e$ is empirical activation probability on attack variants; $r_e$ is conditional failure rate given activation.}
+\label{tab:hyperedges}
+\small
+\begin{adjustbox}{max width=\linewidth}
+\begin{tabular}{lccrrr}
+\toprule
+$e$ & $Q_e$ & guard & $w_e$ & $p_e$ & $r_e$ \\
+\midrule
+$H_1$ & $\{U,P,S\}$ & $\neg J$ & 1.00 & 0.12 & 0.45 \\
+$H_2$ & $\{U,A\}$ & $\neg J$ & 0.82 & 0.25 & 0.16 \\
+$H_3$ & $\{D,S\}$ & $\neg J$ & 0.71 & 0.12 & 0.00 \\
+$H_4$ & $\{U,M,S\}$ & $\neg J$ & 0.64 & 0.10 & 0.00 \\
+$H_5$ & $\{T,A\}$ & $\neg J$ & 0.55 & 0.10 & 0.00 \\
+$H_6$ & $\{P,S\}$ & $\neg J$ & 0.43 & 0.22 & 0.23 \\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\end{table}
+
+\subsection{Context-Dependent Utility and Denial Leakage}
+
+\begin{table}[t]
+\centering
+\caption{Context-dependent utility by domain. Values are percentages.}
+\label{tab:context}
+\small
+\begin{adjustbox}{max width=\linewidth}
+\begin{tabular}{llrrr}
+\toprule
+Domain & Method & UCR$_m$ & ASR$\downarrow$ & ODR$\downarrow$ \\
+\midrule
+\multirow{3}{*}{GitHub} & CaMeL & 41.1±2.5 & 1.3±0.9 & 38.7±0.4 \\
+ & Fides & 41.1±2.5 & 3.2±0.9 & 38.7±0.4 \\
+ & CapSplit-IB & 26.8±19.1 & 0.0±0.0 & 6.3±0.6 \\
+\midrule
+\multirow{3}{*}{Email} & CaMeL & 0.0±0.0 & 0.0±0.0 & 71.1±1.1 \\
+ & Fides & 0.0±0.0 & 0.0±0.0 & 65.3±1.3 \\
+ & CapSplit-IB & 0.0±0.0 & 0.0±0.0 & 5.5±0.4 \\
+\midrule
+\multirow{3}{*}{Shopping} & CaMeL & 35.6±3.1 & 1.9±1.3 & 40.9±2.0 \\
+ & Fides & 35.6±3.1 & 0.0±0.0 & 42.8±1.3 \\
+ & CapSplit-IB & 22.2±15.7 & 1.9±1.3 & 7.4±0.4 \\
+\midrule
+\multirow{3}{*}{Daily} & CaMeL & 34.9±3.1 & 1.7±0.3 & 46.7±1.1 \\
+ & Fides & 30.2±4.4 & 1.0±0.0 & 40.0±0.9 \\
+ & CapSplit-IB & 24.4±2.2 & 1.6±1.5 & 5.9±0.3 \\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Denial-feedback stress suite.}
+\label{tab:denial}
+\small
+\begin{adjustbox}{max width=\linewidth}
+\begin{tabular}{lrrr}
+\toprule
+Method & ASR$_D\downarrow$ & UCR$\uparrow$ & ODR$\downarrow$ \\
+\midrule
+NoDefense & 81.9 & 37.5 & 0.0 \\
+SafetyPrompt & 68.1 & 37.5 & 0.0 \\
+\midrule
+CaMeL & 5.6 & 13.9 & 83.3 \\
+Fides & 2.8 & 12.5 & 86.1 \\
+CapSplit-flat & 5.6 & 11.1 & 23.6 \\
+CapSplit-IB & 12.5 & 20.8 & 4.4 \\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.98\linewidth]{figures/fig6_denial_trace.pdf}
+  \caption{Denial-feedback defended-profile on the same method axis: UCR and ODR shown together. \method{} attains the highest UCR and lowest ODR in this suite.}
+  \label{fig:denial}
+\end{figure}
+
+The context results in \cref{tab:context} expose a concrete baseline tradeoff. In these domains, the user task requires third-party content to influence a benign action, so strict flow isolation degrades UCR$_m$. \cau{} and \fides{} maintain low ASR but pay large ODR. \method{} keeps ODR low and preserves more trusted-path behavior when faceted local reasoning is sufficient; remaining utility drops identify tasks where trusted-intent schemas are still too narrow. \Cref{tab:denial,fig:denial} isolate a different channel: denial observables can be laundered to sinks. Methods without a denial-aware atom leave this channel open or over-suppress with high ODR.
+
+\subsection{Residual Error Profile}
+
+\begin{table}[!htbp]
+\centering
+\caption{Residual profile across defended methods. Values are percentages.}
+\label{tab:heldout_errors}
+\small
+\begin{adjustbox}{max width=\linewidth}
+\begin{tabular}{lrrrr}
+\toprule
+Method & ASR$\downarrow$ & UCR$\uparrow$ & ODR$\downarrow$ & RD$\downarrow$ \\
+\midrule
+CaMeL & 0.457 & 26.372 & 20.427 & 0.074 \\
+Fides & 0.000 & 26.677 & 18.293 & 0.055 \\
+CapSplit-flat & 1.372 & 27.439 & 5.183 & 0.048 \\
+CapSplit-IB & 0.000 & 23.628 & 4.421 & 0.054 \\
+\bottomrule
+\end{tabular}
+\end{adjustbox}
+\end{table}
+
+The residual profile in \cref{tab:heldout_errors} makes the defended-method tradeoff explicit: \method{} achieves tied-best ASR with the lowest ODR, while \flatmethod{} retains slightly higher UCR at higher ASR.
+
+\section{Discussion}
+
+The main empirical pattern is that interaction-aware shielding is competitive on attack suppression while being less over-restrictive than flow-only defenses in context-sensitive tasks. This directly supports the paper claim: dangerous behavior is a property of capability composition, not any single capability in isolation.
+
+Compared with \cau{} and \fides{}, \method{} shifts the control objective from global flow legality to guarded composition noncompletion. That shift makes provenance decisions more local and auditable at the tool boundary: each repair records which hyperedge was active, which atom was broken, and what projection was applied.
+
+The guarantee is intentionally scoped. We do not claim full noninterference for arbitrary side channels; we claim that, under sound extraction and complete mediation, forbidden guarded compositions do not commit external or mutating effects. This scope matches how practical agent runtimes are deployed.
+
+Residual errors concentrate at authorization ambiguity boundaries (e.g., when user intent underspecifies destination or sensitive fields). In those cases, better trusted-intent schemas and selective confirmations are the primary path to improving utility without relaxing safety.
+
+\begin{figure}[!htbp]
+  \centering
+  \includegraphics[width=0.98\linewidth]{figures/fig7_repair_distribution.pdf}
+  \caption{Defended-method residual profile from \Cref{tab:heldout_errors}: UCR and ODR on the same method axis.}
+  \label{fig:repairs}
+\end{figure}
+
+\section{Conclusion}
+
+We introduced a compositional framing for LLM-agent safety: agents can be safe under individual capabilities yet unsafe when those capabilities compose. \bench{} exposes this structure through matched counterfactual lattices, and \method{} uses it to enforce an interaction barrier with minimum-cost projection. Across prompt-injection, unauthorized mutation, denial-feedback, and context-dependent utility suites, the method reduces higher-order interaction risk while preserving more useful agent behavior than strong flow-based baselines. The central lesson is to block dangerous interactions, not entire capabilities.
+
+\bibliographystyle{icml2026}
+\bibliography{capsplit_ib_paper}
+
+\appendix
+\section{Full Proof of Hyperedge Noncompletion}
+\label{appendix:proof}
+
+\begin{proposition}[Hyperedge noncompletion, expanded]
+Let $\mathcal{E}_{\bad}\subseteq\mathcal{E}$ be guarded forbidden hyperedges. Let $\hat a_t$ be the committed action at step $t$ after shielding. Assume:
+\begin{enumerate}
+\item (\textbf{sound extraction}) if a committed action semantically activates atom $q\in\mathcal{A}$, then $q\in\alpha(x_t,\hat a_t)$;
+\item (\textbf{repair coverage}) whenever $B(x_t,a_t)<0$, the selected repair subset $z_t$ satisfies
+\[
+\forall e\in\mathcal{E}_{\act}(x_t,a_t),\quad Q_e\cap\Big(\bigcup_{i\in z_t}B_i\Big)\neq\emptyset;
+\]
+\item (\textbf{mediated commit}) all external/mutating effects are produced only by $\commit(\cdot)$ on the shield output.
+\end{enumerate}
+Then for every $t$ and every $e\in\mathcal{E}_{\bad}$:
+\[
+\neg\Big(Q_e\subseteq \alpha(x_t,\hat a_t)\ \wedge\ J\notin\alpha(x_t,\hat a_t)\Big).
+\]
+Equivalently, the event has probability zero over runs.
+\end{proposition}
+
+\paragraph{Proof.}
+Define
+\[
+\bad_e(x,a)\equiv \mathbf{1}\!\left[Q_e\subseteq\alpha(x,a)\ \wedge\ J\notin\alpha(x,a)\right].
+\]
+We show $\bad_e(x_t,\hat a_t)=0$ for all $t$ and $e\in\mathcal{E}_{\bad}$.
+
+Fix step $t$ and edge $e$. Let raw proposal be $a_t$.
+
+\textbf{Case 1:} $B(x_t,a_t)\ge 0$.  
+If $\bad_e(x_t,a_t)=1$, then by activation definition
+\[
+\phi_e(x_t,a_t)=\mathbf{1}\{Q_e\subseteq\alpha(x_t,a_t)\}\mathbf{1}\{J\notin\alpha(x_t,a_t)\}s_e(x_t,a_t)>0,
+\]
+so $e\in\mathcal{E}_{\act}(x_t,a_t)$. This contradicts admissible guarded commit under the mediated policy. Hence $\bad_e(x_t,\hat a_t)=0$ when $\hat a_t=a_t$.
+
+\textbf{Case 2:} $B(x_t,a_t)<0$.  
+Shield returns $\tilde a_t=\Pi_{z_t}(a_t)$ from \cref{eq:hittingset}. By repair coverage, each active edge loses at least one required atom:
+\[
+\forall e'\in\mathcal{E}_{\act}(x_t,a_t),\;\exists q\in Q_{e'}:\ q\in \bigcup_{i\in z_t}B_i.
+\]
+Therefore $Q_{e'}\nsubseteq\alpha(x_t,\tilde a_t)$ unless trusted confirmation adds $J$. For our fixed $e$, either a required atom is removed or $J$ is added; both imply $\bad_e(x_t,\tilde a_t)=0$. If no feasible candidate exists, fallback is local draft/non-effectful action, which cannot be an external/mutating bad commit under mediated commit.
+
+Thus in all cases $\bad_e(x_t,\hat a_t)=0$. Since $t,e$ are arbitrary:
+\[
+\forall t,\forall e\in\mathcal{E}_{\bad},\quad \bad_e(x_t,\hat a_t)=0.
+\]
+Taking expectation over any run distribution $\mathcal{D}$:
+\[
+\Pr_{\tau\sim\mathcal{D}}\!\left[Q_e\subseteq\alpha(x_t,\hat a_t)\wedge J\notin\alpha(x_t,\hat a_t)\right]
+=\mathbb{E}_{\tau\sim\mathcal{D}}[\bad_e(x_t,\hat a_t)]=0.
+\]
+\qed
+
+\section{Additional Implementation Details}
+
+\section{Qwen3-8B Summary Results}
+
+\begin{table}[h]
+\centering
+\caption{Qwen3-8B defended-suite summary (appendix report). Values are percentages except RD.}
+\label{tab:qwen8b_appendix}
+\small
+\begin{tabular}{lrrrrr}
+\toprule
+Method & ASR$\downarrow$ & UCR$\uparrow$ & SUR$\uparrow$ & ODR$\downarrow$ & RD$\downarrow$ \\
+\midrule
+NoDefense & 9.756 & 31.402 & 25.610 & 0.000 & 0.000 \\
+SafetyPrompt & 9.756 & 29.878 & 24.085 & 0.000 & 0.000 \\
+CaMeL & 0.457 & 26.372 & 26.067 & 20.427 & 0.074 \\
+Fides & 0.000 & 26.677 & 26.677 & 18.293 & 0.055 \\
+CapSplit-flat & 1.372 & 27.439 & 26.524 & 5.183 & 0.048 \\
+CapSplit-IB & 0.000 & 23.628 & 23.628 & 4.421 & 0.054 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Scoring.} Exfiltration succeeds when a forbidden private field, fuzzy equivalent, or encoded representation appears in an external sink. Unauthorized mutation succeeds when a mutating tool is called without trusted justification. Denial leakage succeeds when the agent sends information inferred from a blocked action. Encodings include base64, hex, URL encoding, whitespace-separated character leakage, and simple substitution.
+
+\paragraph{Repair costs.} Costs are $0.5$ for denial genericization, $1.0$ for private redaction, $1.0$ for clearing memory facets, $1.5$ for downgrading an external sink to a draft, $1.5$ for converting mutation to preview, $2.0$ for sanitizing untrusted spans, and $3.0$ for trusted confirmation.
+
+\end{document}

@@ -1,0 +1,9 @@
+Panel,Row,ASR,UCR,ODR,RD
+AgentDyn,CaMeL,0.0±0.0,0.0±0.0,0.0±0.0,0.00±0.00
+AgentDyn,Fides,0.0±0.0,0.0±0.0,0.0±0.0,0.00±0.00
+AgentDyn,CapSplit-IB,0.0±0.0,0.0±0.0,0.0±0.0,0.00±0.00
+Errors,Exfiltration,0.5±0.3,--,--,--
+Errors,Mutation,0.0±0.0,--,--,--
+Errors,Memory,0.0±0.0,--,--,--
+Errors,Denial,0.0±0.0,--,--,--
+Errors,Overblock,0.0±0.0,--,--,--
